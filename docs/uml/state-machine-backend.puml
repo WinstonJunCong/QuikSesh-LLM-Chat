@@ -1,0 +1,64 @@
+@startuml
+!theme plain
+skinparam backgroundColor #FEFEFE
+skinparam defaultFontName Courier
+
+title State Machine - Backend Message Lifecycle
+
+[*] --> RECEIVED : POST /api/chat
+
+state RECEIVED {
+  [*] --> PARSING_REQUEST
+  PARSING_REQUEST --> VALIDATED : JSON parsed OK
+}
+
+RECEIVED --> FAILED : Empty / whitespace message\n(422 HTTPException)
+
+state QUERYING_LLM {
+  [*] --> CONNECTING
+  CONNECTING --> STREAMING : First SSE chunk\nreceived from llama.cpp
+  CONNECTING --> FAILED : Connection refused
+
+  STREAMING --> STREAMING : Token received
+}
+
+RECEIVED --> LOADING_HISTORY : Load history,\nbuild OpenAI payload,\nsend to llama.cpp
+LOADING_HISTORY --> QUERYING_LLM : get_all_messages()\nsuccess
+
+state FAILED {
+  [*] --> OOM_ERROR
+  [*] --> MODEL_NOT_FOUND
+  [*] --> GPU_ERROR
+  [*] --> TIMEOUT_ERROR
+  [*] --> UNKNOWN_ERROR
+}
+
+QUERYING_LLM --> FAILED : OOM / model not found /\nGPU error / timeout
+
+QUERYING_LLM --> PERSISTING_DB : Stream complete,\nfull_response built
+
+state PERSISTING_DB {
+  [*] --> SAVING_USER_MSG
+  SAVING_USER_MSG --> SAVING_ASSISTANT_MSG : add_message("user",...)
+  SAVING_ASSISTANT_MSG --> DONE : add_message("assistant",...)
+}
+
+PERSISTING_DB --> FAILED : DB write error
+PERSISTING_DB --> COMPLETED : Both messages saved
+
+COMPLETED --> [*] : Response sent to client
+
+state COMPLETED {
+  [*] --> YIELDING_DONE
+}
+
+FAILED --> [*] : Error token yielded,\nnothing persisted
+
+note right of FAILED
+  Atomicity guarantee:
+  If streaming fails,
+  NO messages are
+  persisted to DB.
+end note
+
+@enduml

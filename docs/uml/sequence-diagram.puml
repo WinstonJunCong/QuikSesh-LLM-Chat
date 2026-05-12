@@ -1,0 +1,129 @@
+@startuml
+!theme plain
+skinparam backgroundColor #FEFEFE
+skinparam defaultFontName Courier
+skinparam participantPadding 20
+
+title Sequence Diagram - Chat Message Flow
+
+actor User as USER
+participant "React App" as FE
+participant "FastAPI\nBackend" as BE
+participant "llama.cpp\nGPU Server" as LLAMA
+database "SQLite" as DB
+
+== Happy Path: Successful Chat Message ==
+
+USER -> FE : Types message, clicks Send
+activate FE
+
+FE -> BE : POST /api/chat\n{ "message": "Hello" }
+activate BE
+
+note right of BE
+  Route: /api/chat
+  validates message
+  (422 if empty)
+end note
+
+BE -> DB : get_all_messages()
+activate DB
+DB --> BE : chat history
+deactivate DB
+
+note right of BE
+  Formats history into
+  OpenAI-compatible
+  message format
+end note
+
+BE -> LLAMA : POST /v1/chat/completions\n{ messages, stream: true }
+activate LLAMA
+
+LLAMA --> BE : SSE: data: {"token":"Hello"}
+note right of LLAMA
+  Token-by-token
+  streaming response
+end note
+
+BE --> FE : SSE: data: {"token":"Hello"}
+FE -> FE : Appends token to\nassistant message
+
+LLAMA --> BE : SSE: data: {"token":"!"}
+BE --> FE : SSE: data: {"token":"!"}
+FE -> FE : Updates message content
+
+LLAMA --> BE : SSE: data: {"token":" How"}
+BE --> FE : SSE: data: {"token":" How"}
+FE -> FE : Updates message content
+
+note right of FE
+  Reads ReadableStream
+  Updates React state
+  on each chunk
+end note
+
+LLAMA --> BE : SSE: [DONE]
+note right of LLAMA
+  Stream complete
+end note
+
+BE -> DB : add_message("user", "Hello")
+BE -> DB : add_message("assistant", "Hello! How...")
+activate DB
+DB --> BE : success
+deactivate DB
+
+note right of BE
+  Only persists to DB
+  after successful
+  streaming completion
+end note
+
+BE --> FE : SSE stream ends
+deactivate BE
+
+FE -> FE : Sets isTyping = false\nisStreaming = false
+FE --> USER : Renders full markdown message
+deactivate FE
+
+== Alt: Error Path (e.g. OOM) ==
+
+USER -> FE : Types message, clicks Send
+FE -> BE : POST /api/chat
+BE -> DB : get_all_messages()
+BE -> LLAMA : POST /v1/chat/completions
+
+note right of LLAMA #ff8888
+  GPU Out of Memory
+  or other error
+end note
+
+LLAMA --> BE : HTTP 500\nOOM error body
+BE --> FE : SSE: {"error":"GPU out of\nmemory. Try a\nsmaller model."}
+FE -> FE : Marks message isError\nShows "Try Again" button
+
+note right of BE #ff8888
+  Nothing persisted
+  to database
+  (clean state)
+end note
+
+deactivate BE
+FE --> USER : Displays error message\n+ [Try Again] button
+
+USER -> FE : Clicks "Try Again"
+note right of FE
+  Exponential backoff:
+  min(1000 * 2^retry,
+  30000) ms
+end note
+FE -> FE : Waits delay, retries
+FE -> BE : POST /api/chat (retry)
+note right of FE
+  Retry count resets
+  on each new send,
+  increments on retry
+end note
+
+@enduml

@@ -1,0 +1,81 @@
+@startuml
+!theme plain
+skinparam backgroundColor #FEFEFE
+skinparam defaultFontName Courier
+skinparam componentStyle rectangle
+
+title Deployment Diagram - QuikSesh LLM Chat
+
+node "Docker Host" {
+  rectangle "Docker Bridge Network" as NET {
+    node "Container: model-downloader" as MD {
+      artifact "alpine:latest" as ALPINE
+      ALPINE --> [curl\ndownloads GGUF]
+    }
+
+    node "Container: llamacpp\nghcr.io/ggml-org/\nllama.cpp:server-cuda" as LLAMA {
+      artifact "Qwen3.5-4B-Q4_K_M.gguf" as MODEL
+      artifact "llama-server\n(port 8080)" as LLAMASRV
+      MODEL --> LLAMASRV : loaded by
+    }
+
+    node "Container: backend\npython:3.11-slim" as BE {
+      artifact "uvicorn app.main:app\n(port 8000)" as UVICORN
+      artifact "FastAPI Routes" as ROUTES
+      artifact "Services\n(DB + LLM)" as SVCS
+    }
+
+    node "Container: frontend\nnode:18-alpine" as FE {
+      artifact "Vite Dev Server\n(port 8501)" as VITE
+      artifact "React SPA" as REACT
+    }
+  }
+
+  node "Filesystem Volumes" as VOL {
+    folder "./models" as MODVOL
+    folder "/app/data" as DBVOL
+  }
+
+  node "NVIDIA GPU" as GPU {
+    artifact "CUDA" as CUDA
+  }
+}
+
+MD ..> MODVOL : writes GGUF to
+LLAMA ..> MODVOL : reads GGUF from
+LLAMA ..> GPU : GPU layers (-ngl 32)\nCUDA compute
+BE ..> DBVOL : reads/writes\nchat.db
+
+FE -down-> BE : HTTP /api/* (proxied)
+BE -down-> LLAMA : HTTP /v1/chat/completions
+
+note top of MD
+  depends_on:
+  (no deps)
+  Startup: first
+  Runs once, then exits
+end note
+
+note top of LLAMA
+  depends_on:
+  model-downloader
+  (service_completed)
+  Port: 8080
+  Healthcheck: /v1/models
+end note
+
+note top of BE
+  depends_on:
+  llamacpp (service_healthy)
+  Port: 8000
+  Env: LLAMACPP_URL,
+  DATABASE_PATH
+end note
+
+note top of FE
+  depends_on: backend
+  Port: 8501
+  Env: VITE_API_URL
+end note
+
+@enduml

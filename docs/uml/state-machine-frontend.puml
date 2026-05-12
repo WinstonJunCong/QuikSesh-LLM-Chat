@@ -1,0 +1,44 @@
+@startuml
+!theme plain
+skinparam backgroundColor #FEFEFE
+skinparam defaultFontName Courier
+
+title State Machine - Frontend UI States
+
+[*] --> IDLE : App loads
+
+state IDLE {
+  [*] --> INPUT_ENABLED
+  INPUT_ENABLED --> TYPING : User types
+  TYPING --> INPUT_ENABLED : Input cleared / submitted
+}
+
+IDLE --> STREAMING : User clicks Send\nor hits Enter
+
+state STREAMING {
+  [*] --> WAITING_FIRST_TOKEN
+  WAITING_FIRST_TOKEN --> RECEIVING_TOKENS : SSE token received
+  RECEIVING_TOKENS --> RECEIVING_TOKENS : More tokens arrive
+}
+
+STREAMING --> COMPLETED : SSE stream ends\n(no errors)
+STREAMING --> ERROR : SSE error token\nor connection failure
+
+state ERROR {
+  [*] --> SHOWING_RETRY
+}
+
+ERROR --> RETRYING : User clicks\n"Try Again"
+
+state RETRYING {
+  [*] --> BACKOFF_WAIT
+  BACKOFF_WAIT --> SENDING_RETRY : delay = min(1000*2^retry, 30000)
+}
+
+RETRYING --> STREAMING : Retry request sent
+RETRYING --> ERROR : Retry also fails
+
+COMPLETED --> IDLE : isStreaming = false
+ERROR --> IDLE : User clears conversation\n(isStreaming = false)
+
+@enduml

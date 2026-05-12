@@ -91,7 +91,6 @@ command: [
 | `/api/chat` | POST | Send message, returns SSE stream |
 | `/api/messages` | GET | Get chat history |
 | `/api/messages` | DELETE | Clear chat history |
-| `/api/reset` | POST | Reset conversation |
 
 ## Architecture
 
@@ -107,6 +106,179 @@ command: [
                     └─────────────┘
 ```
 
+## UML Diagrams
+
+PlantUML source files are in `docs/uml/`. Mermaid versions are below for GitHub-native rendering.
+
+### Component Diagram
+
+```mermaid
+graph TB
+    subgraph Frontend
+        REACT["React SPA<br/>(port 8501)"]
+    end
+
+    subgraph Backend
+        ROUTER["APIRouter<br/>/chat /messages"]
+        DBSVC["DatabaseService<br/>SQLite Client"]
+        LLMSVC["LLMService<br/>OpenAI-compat Client"]
+    end
+
+    DB[("SQLite<br/>chat.db")]
+    LLAMA["llama.cpp GPU Server<br/>(port 8080)"]
+
+    REACT -- "HTTP POST /api/chat<br/>SSE stream" --> ROUTER
+    REACT -- "GET/POST/DELETE<br/>/messages" --> ROUTER
+    ROUTER --> DBSVC
+    ROUTER --> LLMSVC
+    DBSVC -- "SQL queries" --> DB
+    LLMSVC -- "POST /v1/chat/completions<br/>SSE tokens" --> LLAMA
+```
+
+### Deployment Diagram
+
+```mermaid
+graph TB
+    subgraph "Docker Host"
+        subgraph "Docker Bridge Network"
+            MD["Container: model-downloader<br/>alpine:latest"]
+            LLAMA["Container: llamacpp<br/>server-cuda<br/>port 8080"]
+            BE["Container: backend<br/>python:3.11-slim<br/>port 8000"]
+            FE["Container: frontend<br/>node:18-alpine<br/>port 8501"]
+        end
+
+        VOL["./models volume"]
+        DBVOL["/app/data volume"]
+        GPU["NVIDIA GPU<br/>CUDA"]
+    end
+
+    MD -->|writes GGUF| VOL
+    LLAMA -->|reads GGUF| VOL
+    LLAMA -->|GPU layers -ngl 32| GPU
+    BE -->|reads/writes chat.db| DBVOL
+    FE -->|HTTP /api/* proxied| BE
+    BE -->|HTTP /v1/chat/completions| LLAMA
+```
+
+### Sequence Diagram
+
+```mermaid
+sequenceDiagram
+    actor User
+    participant React as React App
+    participant FastAPI as FastAPI Backend
+    participant LLama as llama.cpp GPU
+    participant SQLite as SQLite DB
+
+    Note over User,SQLite: Happy Path: Successful Chat Message
+
+    User->>React: Types message, clicks Send
+    activate React
+    React->>FastAPI: POST /api/chat { "message": "Hello" }
+    activate FastAPI
+    FastAPI->>SQLite: get_all_messages()
+    activate SQLite
+    SQLite-->>FastAPI: chat history
+    deactivate SQLite
+    Note over FastAPI: Validates message, formats history
+    FastAPI->>LLama: POST /v1/chat/completions<br/>{messages, stream: true}
+    activate LLama
+    LLama-->>FastAPI: SSE: {"token":"Hello"}
+    FastAPI-->>React: SSE: {"token":"Hello"}
+    React->>React: Append token to message
+    LLama-->>FastAPI: SSE: {"token":"!"}
+    FastAPI-->>React: SSE: {"token":"!"}
+    LLama-->>FastAPI: SSE: {"token":" How"}
+    FastAPI-->>React: SSE: {"token":" How"}
+    LLama-->>FastAPI: SSE: [DONE]
+    deactivate LLama
+    Note over FastAPI: Stream complete, persist to DB
+    FastAPI->>SQLite: add_message("user", "Hello")
+    FastAPI->>SQLite: add_message("assistant", "Hello! How...")
+    deactivate FastAPI
+    React->>React: isTyping=false, isStreaming=false
+    React-->>User: Renders markdown response
+    deactivate React
+
+    Note over User,SQLite: Error Path (e.g. OOM)
+
+    User->>React: Types message
+    React->>FastAPI: POST /api/chat
+    FastAPI->>LLama: POST /v1/chat/completions
+    Note over LLama: GPU Out of Memory
+    LLama-->>FastAPI: HTTP 500 OOM error
+    FastAPI-->>React: SSE: {"error":"GPU out of memory. Try a smaller model."}
+    Note over FastAPI: Nothing persisted to DB
+    React->>React: Shows error + Try Again button
+    User->>React: Clicks Try Again
+    Note over React: Exponential backoff<br/>min(1000*2^retry, 30000)ms
+    React->>FastAPI: POST /api/chat (retry)
+```
+
+### State Machine Diagrams
+
+#### Frontend UI States
+
+```mermaid
+stateDiagram-v2
+    [*] --> IDLE: App loads
+    state IDLE {
+        [*] --> InputEnabled
+        InputEnabled --> Typing: User types
+        Typing --> InputEnabled: Submit / Clear
+    }
+    IDLE --> STREAMING: User clicks Send
+    state STREAMING {
+        [*] --> WaitingFirstToken
+        WaitingFirstToken --> ReceivingTokens: SSE token
+        ReceivingTokens --> ReceivingTokens: More tokens
+    }
+    STREAMING --> COMPLETED: Stream ends OK
+    STREAMING --> ERROR: Error or failure
+    state ERROR {
+        [*] --> ShowingRetry
+    }
+    ERROR --> RETRYING: Click "Try Again"
+    state RETRYING {
+        [*] --> BackoffWait
+        BackoffWait --> SendingRetry: delay done
+    }
+    RETRYING --> STREAMING: Retry sent
+    RETRYING --> ERROR: Retry fails
+    COMPLETED --> IDLE
+    ERROR --> IDLE: Clear conversation
+```
+
+#### Backend Message Lifecycle
+
+```mermaid
+stateDiagram-v2
+    [*] --> RECEIVED: POST /api/chat
+    RECEIVED --> FAILED: Empty message (422)
+    RECEIVED --> QUERYING_LLM: Validated + history loaded
+
+    state QUERYING_LLM {
+        [*] --> Connecting
+        Connecting --> Streaming: First token
+        Connecting --> Failed: Connection refused
+        Streaming --> Streaming: Token received
+    }
+
+    QUERYING_LLM --> FAILED: OOM / Model not found<br/>GPU error / Timeout
+    QUERYING_LLM --> PERSISTING: Stream complete
+
+    state PERSISTING {
+        [*] --> SavingUser
+        SavingUser --> SavingAssistant: user saved
+        SavingAssistant --> Done: assistant saved
+    }
+
+    PERSISTING --> FAILED: DB write error
+    PERSISTING --> COMPLETED: Both messages saved
+    COMPLETED --> [*]
+    FAILED --> [*]: Nothing persisted<br/>(atomicity guarantee)
+```
+
 ## Testing
 
 ```bash
@@ -119,7 +291,7 @@ python -m pytest backend/tests/ -v
 
 **Test Coverage:** 18 tests covering:
 - Database operations (add, get, clear, roles)
-- API routes (validation, messages, reset)
+- API routes (validation, messages)
 - LLM error handling (OOM, model not found, GPU errors, streaming)
 
 ## Error Handling
@@ -305,7 +477,6 @@ python -m pytest backend/tests/test_llm.py -v
 #### API Route Tests
 - `test_chat_empty_message_returns_422` - Validation
 - `test_get_messages_with_data` - History retrieval
-- `test_reset_clears_conversation` - Reset functionality
 
 #### LLM Error Tests
 - `test_oom_returns_friendly_message` - GPU OOM handling
