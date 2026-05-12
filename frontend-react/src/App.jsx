@@ -147,7 +147,7 @@ function App() {
 
   const handleClear = async () => {
     try {
-      await fetch(`${API_URL}/api/reset`, { method: 'POST' })
+      await fetch(`${API_URL}/api/messages`, { method: 'DELETE' })
     } catch (e) {
       console.error('Failed to clear:', e)
     }

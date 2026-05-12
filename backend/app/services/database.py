@@ -9,6 +9,7 @@ DATABASE_PATH = os.getenv("DATABASE_PATH", "/app/data/chat.db")
 
 
 def get_db_connection():
+    print("Connecting to database...")
     conn = sqlite3.connect(DATABASE_PATH)
     conn.row_factory = sqlite3.Row
     return conn

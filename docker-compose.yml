@@ -58,6 +58,8 @@ services:
       context: ./backend
       dockerfile: Dockerfile
     container_name: llm-chat-backend
+    volumes:
+      - ./backend/app/data:/app/data
     ports:
       - "8000:8000"
     environment:

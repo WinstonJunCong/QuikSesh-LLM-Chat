@@ -84,8 +84,8 @@ async def clear_conversation():
     return {"message": "Conversation cleared"}
 
 
-@router.post("/reset")
-async def reset_session():
-    """Reset session - same as clear conversation"""
-    database.clear_messages()
-    return {"message": "Session reset successfully"}
+# @router.post("/reset")
+# async def reset_session():
+#     """Reset session - same as clear conversation"""
+#     database.clear_messages()
+#     return {"message": "Session reset successfully"}
